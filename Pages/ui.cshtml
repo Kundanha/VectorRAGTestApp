@@ -1,0 +1,449 @@
+@page
+@model UiModel
+@{
+    ViewData["Title"] = "RAG Test Dashboard";
+}
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>@ViewData["Title"]</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+        .container {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            max-width: 1200px;
+            width: 100%;
+            height: 90vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 25px 30px;
+            border-radius: 20px 20px 0 0;
+        }
+        .header h1 {
+            font-size: 28px;
+            margin-bottom: 5px;
+        }
+        .header p {
+            font-size: 14px;
+            opacity: 0.9;
+        }
+        .controls {
+            padding: 20px 30px;
+            background: #f8f9fa;
+            border-bottom: 1px solid #dee2e6;
+        }
+        .control-group {
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        .control-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        label {
+            font-weight: 600;
+            color: #495057;
+            white-space: nowrap;
+        }
+        input[type="text"], select {
+            padding: 10px 15px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            transition: border-color 0.3s;
+        }
+        input[type="text"]:focus, select:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        #userId {
+            flex: 1;
+        }
+        #mode {
+            min-width: 150px;
+        }
+        .btn-reset {
+            padding: 10px 20px;
+            background: #dc3545;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        .btn-reset:hover:not(:disabled) {
+            background: #c82333;
+        }
+        .btn-reset:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+        .chat-area {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px 30px;
+            background: #ffffff;
+        }
+        .message {
+            margin-bottom: 20px;
+            animation: fadeIn 0.3s;
+        }
+        @@keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .message-header {
+            font-weight: 600;
+            margin-bottom: 5px;
+            color: #495057;
+        }
+        .user-message {
+            background: #e3f2fd;
+            padding: 12px 18px;
+            border-radius: 12px;
+            border-left: 4px solid #2196f3;
+        }
+        .assistant-message {
+            background: #f3e5f5;
+            padding: 12px 18px;
+            border-radius: 12px;
+            border-left: 4px solid #9c27b0;
+        }
+        .context-section {
+            margin-top: 10px;
+            padding: 10px;
+            background: #fff8e1;
+            border-radius: 8px;
+            font-size: 13px;
+            border: 1px solid #ffecb3;
+        }
+        .context-section summary {
+            cursor: pointer;
+            font-weight: 600;
+            color: #f57c00;
+            margin-bottom: 8px;
+        }
+        .context-content {
+            padding-left: 10px;
+            color: #666;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .input-area {
+            padding: 20px 30px;
+            background: #f8f9fa;
+            border-top: 1px solid #dee2e6;
+            display: flex;
+            gap: 10px;
+        }
+        #messageInput {
+            flex: 1;
+            padding: 12px 18px;
+            border: 2px solid #e0e0e0;
+            border-radius: 12px;
+            font-size: 15px;
+        }
+        #sendBtn {
+            padding: 12px 30px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 12px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        #sendBtn:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 20px rgba(102, 126, 234, 0.4);
+        }
+        #sendBtn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+        .spinner {
+            display: inline-block;
+            width: 16px;
+            height: 16px;
+            border: 3px solid rgba(255,255,255,.3);
+            border-radius: 50%;
+            border-top-color: white;
+            animation: spin 1s ease-in-out infinite;
+        }
+        @@keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        .badge {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 600;
+            margin-right: 5px;
+        }
+        .badge-hybrid { background: #e3f2fd; color: #1976d2; }
+        .badge-graph { background: #f3e5f5; color: #7b1fa2; }
+        .badge-vector { background: #e8f5e9; color: #388e3c; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🤖 Hybrid RAG Test Dashboard</h1>
+            <p>Domain-Agnostic Vector + Graph RAG Engine | Production Ready</p>
+        </div>
+
+        <div class="controls">
+            <div class="control-group">
+                <div class="control-item">
+                    <label for="userId">User ID:</label>
+                    <input type="text" id="userId" placeholder="Enter user ID (e.g., global-demo-user)" value="global-demo-user">
+                </div>
+                
+                <div class="control-item">
+                    <label for="mode">RAG Mode:</label>
+                    <select id="mode">
+                        <option value="Hybrid">Hybrid (Vector + Graph)</option>
+                        <option value="Graph">Graph Only</option>
+                        <option value="Vector">Vector Only</option>
+                    </select>
+                </div>
+
+                <button class="btn-reset" id="resetBtn" onclick="resetData()">🗑️ Reset Data</button>
+            </div>
+        </div>
+
+        <div class="chat-area" id="chatArea">
+            <div class="message">
+                <div class="message-header">💡 System</div>
+                <div style="color: #666; font-style: italic;">
+                    Welcome! This is a production-grade Hybrid RAG system with Vector DB + Knowledge Graph in Cosmos DB.
+                    <br>Features: Entity canonicalization, identity grounding, domain-agnostic extraction, multi-hop reasoning.
+                </div>
+            </div>
+        </div>
+
+        <div class="input-area">
+            <input type="text" id="messageInput" placeholder="Type your message here..." autocomplete="off">
+            <button id="sendBtn" onclick="sendMessage()">Send</button>
+        </div>
+    </div>
+
+    <script>
+        const chatArea = document.getElementById('chatArea');
+        const messageInput = document.getElementById('messageInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const userIdInput = document.getElementById('userId');
+        const modeSelect = document.getElementById('mode');
+
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        async function sendMessage() {
+            const message = messageInput.value.trim();
+            const userId = userIdInput.value.trim();
+            const mode = modeSelect.value;
+
+            if (!message || !userId) {
+                alert('Please enter both User ID and message');
+                return;
+            }
+
+            // Disable input
+            messageInput.disabled = true;
+            sendBtn.disabled = true;
+            sendBtn.innerHTML = '<span class="spinner"></span> Thinking...';
+
+            // Display user message
+            addMessage('user', message, mode);
+            messageInput.value = '';
+
+            try {
+                const response = await fetch('/api/rag/query', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId, message, mode })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+
+                const data = await response.json();
+                addMessage('assistant', data.answer, mode, data);
+
+            } catch (error) {
+                addMessage('system', `❌ Error: ${error.message}`, mode);
+            } finally {
+                // Re-enable input
+                messageInput.disabled = false;
+                sendBtn.disabled = false;
+                sendBtn.textContent = 'Send';
+                messageInput.focus();
+            }
+        }
+
+        async function resetData() {
+            const userId = userIdInput.value.trim();
+            if (!userId) {
+                alert('Please enter User ID');
+                return;
+            }
+
+            if (!confirm(`Are you sure you want to delete all data for user "${userId}"? This cannot be undone.`)) {
+                return;
+            }
+
+            const resetBtn = document.getElementById('resetBtn');
+            resetBtn.disabled = true;
+            resetBtn.textContent = '⏳ Resetting...';
+
+            try {
+                const response = await fetch('/api/rag/reset', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(userId)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+
+                const data = await response.json();
+                
+                // Clear chat area
+                chatArea.innerHTML = '';
+                addMessage('system', `✅ Reset complete! ${data.message}`);
+
+            } catch (error) {
+                addMessage('system', `❌ Reset failed: ${error.message}`);
+            } finally {
+                resetBtn.disabled = false;
+                resetBtn.textContent = '🗑️ Reset Data';
+            }
+        }
+
+        function addMessage(type, text, mode, data = null) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'message';
+
+            const modeBadge = mode ? `<span class="badge badge-${mode.toLowerCase()}">${mode.toUpperCase()}</span>` : '';
+
+            if (type === 'user') {
+                messageDiv.innerHTML = `
+                    <div class="message-header">👤 You ${modeBadge}</div>
+                    <div class="user-message">${escapeHtml(text)}</div>
+                `;
+            } else if (type === 'assistant') {
+                let contextHtml = '';
+                
+                if (data) {
+                    // User Identity
+                    if (data.userIdentity) {
+                        contextHtml += `<div class="context-section">
+                            <strong>🔐 User Identity:</strong> ${escapeHtml(data.userIdentity)}
+                        </div>`;
+                    }
+
+                    // Graph Facts
+                    if (data.graphFacts && data.graphFacts.length > 0) {
+                        contextHtml += `<details class="context-section">
+                            <summary>📊 Graph Facts (${data.graphFacts.length})</summary>
+                            <div class="context-content">${data.graphFacts.map(f => escapeHtml(f)).join('<br>')}</div>
+                        </details>`;
+                    }
+
+                    // Entities
+                    if (data.entities && data.entities.length > 0) {
+                        contextHtml += `<details class="context-section">
+                            <summary>🔷 Entities (${data.entities.length})</summary>
+                            <div class="context-content">
+                                ${data.entities.map(e => 
+                                    `<strong>${escapeHtml(e.name)}</strong> (${escapeHtml(e.type)})${e.isUserIdentity ? ' ⭐' : ''}`
+                                ).join('<br>')}
+                            </div>
+                        </details>`;
+                    }
+
+                    // Relationships
+                    if (data.relationships && data.relationships.length > 0) {
+                        contextHtml += `<details class="context-section">
+                            <summary>🔗 Relationships (${data.relationships.length})</summary>
+                            <div class="context-content">
+                                ${data.relationships.map(r => 
+                                    `${escapeHtml(r.sourceName)} → <em>${escapeHtml(r.relationType)}</em> → ${escapeHtml(r.targetName)}`
+                                ).join('<br>')}
+                            </div>
+                        </details>`;
+                    }
+
+                    // Vector Documents
+                    if (data.retrievedVectorDocuments && data.retrievedVectorDocuments.length > 0) {
+                        contextHtml += `<details class="context-section">
+                            <summary>📄 Vector Documents (${data.retrievedVectorDocuments.length})</summary>
+                            <div class="context-content">
+                                ${data.retrievedVectorDocuments.map((d, i) => 
+                                    `<strong>[${i+1}]</strong> ${escapeHtml(d.text)}`
+                                ).join('<br><br>')}
+                            </div>
+                        </details>`;
+                    }
+                }
+
+                messageDiv.innerHTML = `
+                    <div class="message-header">🤖 Assistant ${modeBadge}</div>
+                    <div class="assistant-message">${escapeHtml(text)}</div>
+                    ${contextHtml}
+                `;
+            } else {
+                messageDiv.innerHTML = `
+                    <div class="message-header">💡 System</div>
+                    <div style="color: #666; font-style: italic;">${escapeHtml(text)}</div>
+                `;
+            }
+
+            chatArea.appendChild(messageDiv);
+            chatArea.scrollTop = chatArea.scrollHeight;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>

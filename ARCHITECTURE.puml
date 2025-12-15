@@ -1,0 +1,319 @@
+@startuml VectorRAGTestApp Architecture
+
+title VectorRAGTestApp - Hybrid RAG System Architecture
+
+skinparam componentStyle rectangle
+skinparam backgroundColor #FEFEFE
+skinparam shadowing false
+
+' ============================================
+' PRESENTATION LAYER
+' ============================================
+
+package "Presentation Layer" #E8F4F8 {
+  
+  component [ui.cshtml\nRazor Page UI] as UI #87CEFA
+  note right of UI
+    Interactive Web Dashboard
+    - Chat interface
+    - RAG mode selection (Hybrid/Graph/Vector)
+    - Reset functionality
+    - User ID: global-demo-user
+  end note
+  
+  component [RagController\nREST API] as RagAPI #87CEEB
+  note right of RagAPI
+    POST /api/rag/query
+    - Three RAG modes
+    - Hardcoded user: global-demo-user
+    - Comprehensive logging
+    
+    POST /api/rag/reset
+    - Clears vector + graph data
+  end note
+  
+  component [MessagesController\nChat API] as MsgAPI #87CEEB
+}
+
+' ============================================
+' SERVICE LAYER
+' ============================================
+
+package "Service Layer" #E8F8E8 {
+  
+  package "AI Services" #D4F1D4 {
+    component [ChatCompletionService] as ChatSvc #90EE90
+    note right of ChatSvc
+      - GPT-4o answer generation
+      - Enhanced prompts with:
+        * User identity grounding
+        * Colleague workplace inference
+        * Multi-hop reasoning
+      - Temperature: 0.7, Max tokens: 800
+    end note
+    
+    component [GraphExtractionService] as GraphExtract #90EE90
+    note right of GraphExtract
+      - Extract entities & relationships
+      - Pronoun resolution
+      - User identity detection
+      - Entity canonicalization
+      - Embedding generation
+    end note
+  }
+  
+  package "Storage Services" #D4F1F8 {
+    component [VectorStorageService] as VectorStore #ADD8E6
+    note right of VectorStore
+      - Vector search (cosine similarity)
+      - Store Q&A with embeddings (1536-dim)
+      - Parallel batch deletes (50 items)
+      - Semantic similarity matching
+    end note
+    
+    component [GraphStorageService] as GraphStore #ADD8E6
+    note right of GraphStore
+      - Entity & relationship storage
+      - BFS graph traversal
+      - Semantic entity search
+      - Multi-hop reasoning
+      - Get user identity (ORDER BY updatedAt DESC)
+    end note
+  }
+  
+  package "Utility Services" #FFF8DC {
+    component [EmbeddingService] as EmbedSvc #F0E68C
+    note right of EmbedSvc
+      - text-embedding-ada-002
+      - 1536-dimensional vectors
+      - Used for vector & graph search
+    end note
+    
+    component [EntityCanonicalization] as CanonUtil #F0E68C
+    note bottom of CanonUtil
+      Utility for entity name normalization
+      - Case-insensitive matching
+      - Deduplication
+    end note
+  }
+}
+
+' ============================================
+' DOMAIN MODELS
+' ============================================
+
+package "Domain Models" #FFF0F5 {
+  
+  package "Vector Models" {
+    component [VectorDocument] as VecDoc #FFB6C1
+    note right of VecDoc
+      - id, userId
+      - text, embedding
+      - type (question/answer)
+      - conversationId, updatedAt
+    end note
+    
+    component [VectorQueryResult] as VecQuery #FFB6C1
+  }
+  
+  package "Graph Models" {
+    component [Entity] as EntityModel #FFB6C1
+    note right of EntityModel
+      - id, canonicalName
+      - type, embedding
+      - isUserIdentity
+      - userId, updatedAt
+    end note
+    
+    component [Relationship] as RelModel #FFB6C1
+    note right of RelModel
+      - id, sourceEntityId
+      - targetEntityId
+      - relationshipType
+      - userId, updatedAt
+    end note
+    
+    component [KnowledgeGraph] as GraphModel #FFB6C1
+    component [GraphQueryResult] as GraphQuery #FFB6C1
+  }
+  
+  package "API Models" {
+    component [RagRequest] as ReqModel #FFB6C1
+    note right of ReqModel
+      - question: string
+      - userId: string
+      - mode: "hybrid" | "graph" | "vector"
+    end note
+    
+    component [RagResponse] as ResModel #FFB6C1
+    note right of ResModel
+      - answer, userIdentity
+      - vectorDocs, entities, relationships
+      - graphFacts, mode
+    end note
+  }
+}
+
+' ============================================
+' DATA ACCESS LAYER
+' ============================================
+
+package "Data Access Layer" #F0F0F0 {
+  database "Cosmos DB" as CosmosDB #D3D3D3 {
+    component [vector-documents\ncollection] as VecColl #C0C0C0
+    note right of VecColl
+      Partition key: /userId
+      Vector index: embedding
+      Stores: Q&A pairs with embeddings
+    end note
+    
+    component [entities\ncollection] as EntColl #C0C0C0
+    note right of EntColl
+      Partition key: /userId
+      Vector index: embedding
+      Stores: Extracted entities
+    end note
+    
+    component [relationships\ncollection] as RelColl #C0C0C0
+    note right of RelColl
+      Partition key: /userId
+      Stores: Entity relationships
+    end note
+  }
+}
+
+' ============================================
+' EXTERNAL SERVICES
+' ============================================
+
+cloud "Azure OpenAI" as AzureOpenAI #FFE4B5 {
+  component [GPT-4o\ngpt-4o] as GPT4o #FFDAB9
+  component [Embeddings\ntext-embedding-ada-002] as EmbedAPI #FFDAB9
+}
+
+' ============================================
+' CONFIGURATION
+' ============================================
+
+package "Configuration" #FFFACD {
+  component [VectorConfiguration] as VecConfig #FFFFE0
+  component [GraphConfiguration] as GraphConfig #FFFFE0
+  component [OpenAIConfiguration] as AIConfig #FFFFE0
+}
+
+' ============================================
+' RELATIONSHIPS
+' ============================================
+
+' Presentation to Service
+UI --> RagAPI : HTTP POST
+RagAPI --> ChatSvc : GetAnswerAsync
+RagAPI --> GraphExtract : ExtractKnowledgeGraphAsync
+RagAPI --> VectorStore : SearchAsync
+RagAPI --> GraphStore : QueryGraphAsync
+RagAPI --> GraphStore : GetUserIdentityAsync
+RagAPI --> VectorStore : DeleteAllDocumentsAsync
+RagAPI --> GraphStore : DeleteAllEntitiesAsync
+MsgAPI --> VectorStore : GetAllVectorDocumentsAsync
+
+' Service to Service
+ChatSvc --> EmbedSvc : GetEmbeddingAsync
+GraphExtract --> EmbedSvc : GetEmbeddingAsync
+GraphExtract --> CanonUtil : CanonicalizeName
+VectorStore --> EmbedSvc : GetEmbeddingAsync
+GraphStore --> EmbedSvc : GetEmbeddingAsync
+
+' Service to Storage
+VectorStore --> VecColl : Query/Upsert/Delete
+GraphStore --> EntColl : Query/Upsert/Delete
+GraphStore --> RelColl : Query/Upsert/Delete
+
+' Service to External
+ChatSvc --> GPT4o : Chat completion
+EmbedSvc --> EmbedAPI : Embedding generation
+
+' Service to Models
+RagAPI ..> ReqModel : uses
+RagAPI ..> ResModel : uses
+VectorStore ..> VecDoc : uses
+VectorStore ..> VecQuery : uses
+GraphStore ..> EntityModel : uses
+GraphStore ..> RelModel : uses
+GraphExtract ..> GraphModel : uses
+
+' Configuration
+RagAPI ..> VecConfig : reads
+RagAPI ..> GraphConfig : reads
+RagAPI ..> AIConfig : reads
+ChatSvc ..> AIConfig : reads
+EmbedSvc ..> AIConfig : reads
+VectorStore ..> VecConfig : reads
+GraphStore ..> GraphConfig : reads
+
+' ============================================
+' RAG MODE FLOWS
+' ============================================
+
+note as RAGModes
+  **Three RAG Modes:**
+  
+  **1. Hybrid Mode (Default):**
+     User Question 
+     → Get User Identity (Graph)
+     → Vector Search (TopK docs)
+     → Graph Query (BFS traversal)
+     → Combine: [Graph Facts] + [Vector Docs]
+     → GPT-4o Answer
+     → Store Q&A in Vector DB
+     → Extract & Store Graph (Entities + Relationships)
+  
+  **2. Graph Mode:**
+     User Question
+     → Get User Identity (Graph)
+     → Graph Query (Entities + Relationships)
+     → GPT-4o Answer (Graph context only)
+     → Extract & Store Graph
+     (No vector search)
+  
+  **3. Vector Mode:**
+     User Question
+     → Vector Search (Semantic similarity)
+     → GPT-4o Answer (Vector context only)
+     → Store Q&A in Vector DB
+     (No graph extraction)
+end note
+
+note as KeyFeatures
+  **Key Features:**
+  
+  • Global User Identity: "global-demo-user" hardcoded
+  • Advanced Reasoning:
+    - Colleague workplace inference
+    - Multi-hop graph traversal
+    - Pronoun resolution
+  
+  • Performance Optimizations:
+    - Parallel batch deletes (50 items)
+    - BFS graph traversal
+    - Semantic entity search
+  
+  • Comprehensive Logging:
+    - Answer generation (all modes)
+    - Graph extraction details
+    - Entity/relationship logging
+  
+  • Vector Search:
+    - 1536-dim embeddings
+    - Cosine similarity
+    - TopK configurable
+  
+  • Knowledge Graph:
+    - Entity canonicalization
+    - Relationship extraction
+    - User identity tracking
+    - Semantic search with embeddings
+end note
+
+RAGModes -[hidden]down- KeyFeatures
+
+@enduml
