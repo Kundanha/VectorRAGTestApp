@@ -3,7 +3,7 @@ using Microsoft.Extensions.Options;
 using VectorRAGTestApp.Configuration;
 using VectorRAGTestApp.Models;
 
-namespace VectorRAGTestApp.Services;
+namespace VectorRAGTestApp.Services.VectorRAG;
 
 public class VectorStorageService
 {
@@ -80,91 +80,94 @@ public class VectorStorageService
         if (queryEmbedding == null || queryEmbedding.Count == 0)
             throw new ArgumentException("Query embedding cannot be empty", nameof(queryEmbedding));
 
-        // Step 1: Build SQL query to fetch user documents from Cosmos DB (limit for performance)
-        var query = "SELECT TOP 500 * FROM c WHERE c.globalUserId = @userId ORDER BY c.createdAt DESC";
+        Console.WriteLine("[VectorStorageService] Using optimized client-side vector search...");
+
+        // VectorDistance requires vector index - skip and use optimized client-side
+        return await SearchAsyncClientSide(globalUserId, queryEmbedding, topK, cancellationToken);
+    }
+
+    // Fallback: Original client-side implementation (optimized)
+    private async Task<IReadOnlyList<VectorDocument>> SearchAsyncClientSide(
+        string globalUserId,
+        IReadOnlyList<float> queryEmbedding,
+        int topK,
+        CancellationToken cancellationToken)
+    {
+        var totalStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        
+        // Aggressively reduced to 30 documents for faster performance
+        var query = "SELECT TOP 30 * FROM c WHERE c.globalUserId = @userId ORDER BY c.createdAt DESC";
         var queryDefinition = new QueryDefinition(query).WithParameter("@userId", globalUserId);
 
         var allDocs = new List<VectorDocument>();
         double totalRU = 0;
-        
-        Console.WriteLine("[VectorStorageService] Querying Cosmos DB...");
 
-        try
-        {
-            // Step 2: Create query iterator with partition key optimization for performance
-            var iterator = _container.GetItemQueryIterator<dynamic>(
-                queryDefinition,
-                requestOptions: new QueryRequestOptions
-                {
-                    PartitionKey = new PartitionKey(globalUserId)
-                });
-
-            // Step 3: Iterate through all pages and retrieve documents
-            while (iterator.HasMoreResults)
+        var fetchStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var iterator = _container.GetItemQueryIterator<dynamic>(
+            queryDefinition,
+            requestOptions: new QueryRequestOptions
             {
-                var response = await iterator.ReadNextAsync(cancellationToken);
-                totalRU += response.RequestCharge;
+                PartitionKey = new PartitionKey(globalUserId),
+                MaxItemCount = 30, // Fetch all in one page
+                MaxConcurrency = 1 // Single partition, no need for concurrency
+            });
 
-                Console.WriteLine($"[DEBUG] Fetched {response.Count} documents from Cosmos DB");
+        while (iterator.HasMoreResults)
+        {
+            var response = await iterator.ReadNextAsync(cancellationToken);
+            totalRU += response.RequestCharge;
 
-                // Step 4: Deserialize each document and convert embedding from JSON array to float array
-                foreach (var item in response)
+            foreach (var item in response)
+            {
+                var jItem = (Newtonsoft.Json.Linq.JObject)item;
+                var embeddingArray = jItem["embedding"]?.Select(t => (float)t).ToArray() ?? Array.Empty<float>();
+
+                var doc = new VectorDocument
                 {
-                    var jItem = (Newtonsoft.Json.Linq.JObject)item;
-                    var embeddingArray = jItem["embedding"].Select(t => (float)t).ToArray();
-
-                    var doc = new VectorDocument
-                    {
-                        Id = jItem["id"].ToString(),
-                        GlobalUserId = jItem["globalUserId"].ToString(),
-                        Kind = jItem["kind"].ToString(),
-                        SourceId = jItem["sourceId"].ToString(),
-                        Text = jItem["text"].ToString(),
-                        Embedding = embeddingArray,
-                        CreatedAt = DateTime.Parse(jItem["createdAt"].ToString())
-                    };
-                    allDocs.Add(doc);
-                }
+                    Id = jItem["id"].ToString(),
+                    GlobalUserId = jItem["globalUserId"].ToString(),
+                    Kind = jItem["kind"]?.ToString() ?? "unknown",
+                    SourceId = jItem["sourceId"]?.ToString() ?? "unknown",
+                    Text = jItem["text"]?.ToString() ?? string.Empty,
+                    Embedding = embeddingArray,
+                    CreatedAt = jItem["createdAt"] != null ? DateTime.Parse(jItem["createdAt"].ToString()) : DateTime.UtcNow
+                };
+                allDocs.Add(doc);
             }
+        }
+        fetchStopwatch.Stop();
+        Console.WriteLine($"[VectorStorageService] ⏱️ Cosmos fetch: {fetchStopwatch.ElapsedMilliseconds}ms");
 
-            Console.WriteLine($"[DEBUG] Total documents: {allDocs.Count} (Questions: {allDocs.Count(d => d.SourceId == "user-question")}, Answers: {allDocs.Count(d => d.SourceId == "assistant-response")})");
-
-            // Step 5: Calculate cosine similarity for each document against query embedding (client-side RAG)
-            var scored = allDocs
-                .Select(doc => new { Doc = doc, Similarity = CosineSimilarity(queryEmbedding, doc.Embedding) })
-                .OrderByDescending(x => x.Similarity)
-                .ToList();
-
-            // Filter out useless responses
-            var filteredScored = scored
-                .Where(x => 
-                    x.Doc.SourceId != "assistant-response" || 
-                    (!x.Doc.Text.StartsWith("I don't know", StringComparison.OrdinalIgnoreCase) &&
-                     !x.Doc.Text.Contains("I don't have information", StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-            
-            // Boost assistant responses MORE to prioritize answers over duplicate questions
-            var boostedScored = filteredScored.Select(x => new
-            {
-                x.Doc,
-                x.Similarity,
-                BoostedScore = x.Doc.SourceId == "assistant-response" ? x.Similarity * 1.5f : x.Similarity
-            })
-            .OrderByDescending(x => x.BoostedScore)
-            .Take(topK)
+        // Parallel similarity calculation for better performance
+        var calcStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var scored = allDocs
+            .Where(d => d.Embedding.Count > 0)
+            .AsParallel()
+            .Select(doc => new { Doc = doc, Similarity = CosineSimilarity(queryEmbedding, doc.Embedding) })
+            .OrderByDescending(x => x.Similarity)
             .ToList();
+        calcStopwatch.Stop();
+        Console.WriteLine($"[VectorStorageService] ⏱️ Similarity calc: {calcStopwatch.ElapsedMilliseconds}ms");
 
-            // Step 6: Log results (simplified)
-            Console.WriteLine($"[VectorStorageService] Retrieved {boostedScored.Count} documents (RU={totalRU:F2})");
-            
-            // Step 7: Return top-K most similar documents for RAG context
-            return boostedScored.Select(x => x.Doc).ToList();
-        }
-        catch (CosmosException ex)
+        var filteredScored = scored
+            .Where(x => 
+                x.Doc.SourceId != "assistant-response" || 
+                (!x.Doc.Text.StartsWith("I don't know", StringComparison.OrdinalIgnoreCase) &&
+                 !x.Doc.Text.Contains("I don't have information", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        
+        var boostedScored = filteredScored.Select(x => new
         {
-            Console.WriteLine($"[VectorStorageService] Vector search failed: {ex.Message}, Status={ex.StatusCode}");
-            throw;
-        }
+            x.Doc,
+            BoostedScore = x.Doc.SourceId == "assistant-response" ? x.Similarity * 1.5f : x.Similarity
+        })
+        .OrderByDescending(x => x.BoostedScore)
+        .Take(topK)
+        .ToList();
+
+        totalStopwatch.Stop();
+        Console.WriteLine($"[VectorStorageService] Client-side fallback retrieved {boostedScored.Count} documents (RU={totalRU:F2}) | Total: {totalStopwatch.ElapsedMilliseconds}ms");
+        return boostedScored.Select(x => x.Doc).ToList();
     }
 
     private static float CosineSimilarity(IReadOnlyList<float> a, IReadOnlyList<float> b)

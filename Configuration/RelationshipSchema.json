@@ -1,0 +1,111 @@
+{
+  "version": "1.0",
+  "description": "System-owned relationship schema for knowledge graph extraction and validation",
+  "relationships": [
+    {
+      "name": "WORKS_AT",
+      "description": "Person or entity works at an organization",
+      "sourceTypes": ["Person"],
+      "targetTypes": ["Organization"],
+      "examples": ["Alice works at Microsoft", "John works at Google"]
+    },
+    {
+      "name": "WORKS_ON",
+      "description": "Person works on a project, task, or initiative",
+      "sourceTypes": ["Person"],
+      "targetTypes": ["Project", "Task", "Product"],
+      "examples": ["Alice works on Azure Portal", "Team works on migration"]
+    },
+    {
+      "name": "LOCATED_IN",
+      "description": "Entity is physically or logically located in a place",
+      "sourceTypes": ["Person", "Organization", "Office"],
+      "targetTypes": ["Location", "City", "Country"],
+      "examples": ["Microsoft is located in Redmond", "Alice is located in Seattle"]
+    },
+    {
+      "name": "MANAGES",
+      "description": "Person manages another person or team",
+      "sourceTypes": ["Person"],
+      "targetTypes": ["Person", "Team"],
+      "examples": ["Bob manages Alice", "Sarah manages the engineering team"]
+    },
+    {
+      "name": "REPORTS_TO",
+      "description": "Person reports to another person in organizational hierarchy",
+      "sourceTypes": ["Person"],
+      "targetTypes": ["Person"],
+      "examples": ["Alice reports to Bob", "Engineer reports to manager"]
+    },
+    {
+      "name": "PART_OF",
+      "description": "Entity is a component or member of a larger entity",
+      "sourceTypes": ["Person", "Team", "Component", "Service"],
+      "targetTypes": ["Organization", "Team", "System", "Service"],
+      "examples": ["Alice is part of Azure team", "Auth service is part of API platform"]
+    },
+    {
+      "name": "OWNS",
+      "description": "Entity has ownership or responsibility for another entity",
+      "sourceTypes": ["Person", "Team"],
+      "targetTypes": ["Project", "Service", "Product", "Resource"],
+      "examples": ["Platform team owns API gateway", "Alice owns the deployment pipeline"]
+    },
+    {
+      "name": "USES",
+      "description": "Entity uses or depends on a technology, service, or tool",
+      "sourceTypes": ["Person", "Team", "Service", "Application"],
+      "targetTypes": ["Technology", "Service", "Tool", "Library"],
+      "examples": ["Application uses Redis", "Team uses Kubernetes"]
+    },
+    {
+      "name": "DEPENDS_ON",
+      "description": "Hard dependency between services or components",
+      "sourceTypes": ["Service", "Application", "Component"],
+      "targetTypes": ["Service", "Component", "Database"],
+      "examples": ["API depends on database", "Frontend depends on auth service"]
+    },
+    {
+      "name": "KNOWS",
+      "description": "Person knows another person or has relationship",
+      "sourceTypes": ["Person"],
+      "targetTypes": ["Person"],
+      "examples": ["Alice knows Bob", "Team members know each other"]
+    },
+    {
+      "name": "COLLABORATES_WITH",
+      "description": "Person or team collaborates with another",
+      "sourceTypes": ["Person", "Team"],
+      "targetTypes": ["Person", "Team"],
+      "examples": ["Alice collaborates with Bob", "Frontend team collaborates with Backend team"]
+    },
+    {
+      "name": "CREATED_BY",
+      "description": "Resource or entity was created by a person or system",
+      "sourceTypes": ["Project", "Document", "Resource", "Ticket"],
+      "targetTypes": ["Person", "System"],
+      "examples": ["Project was created by Alice", "Ticket was created by support system"]
+    },
+    {
+      "name": "ASSIGNED_TO",
+      "description": "Task or ticket is assigned to a person or team",
+      "sourceTypes": ["Task", "Ticket", "Issue"],
+      "targetTypes": ["Person", "Team"],
+      "examples": ["Bug is assigned to Alice", "Feature is assigned to platform team"]
+    },
+    {
+      "name": "SKILLED_IN",
+      "description": "Person has skill or expertise in a technology or domain",
+      "sourceTypes": ["Person"],
+      "targetTypes": ["Technology", "Skill", "Domain"],
+      "examples": ["Alice is skilled in Kubernetes", "Bob is skilled in machine learning"]
+    },
+    {
+      "name": "ASSOCIATED_WITH",
+      "description": "General association between entities",
+      "sourceTypes": ["*"],
+      "targetTypes": ["*"],
+      "examples": ["Order is associated with customer", "Event is associated with conference"]
+    }
+  ]
+}

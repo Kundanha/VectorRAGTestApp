@@ -5,11 +5,14 @@ using Microsoft.Extensions.Options;
 using VectorRAGTestApp.Configuration;
 using VectorRAGTestApp.Models;
 using VectorRAGTestApp.Utilities;
+using VectorRAGTestApp.Services.LocalRAG;
+using VectorRAGTestApp.Services.VectorRAG;
 
 namespace VectorRAGTestApp.Services;
 
 /// <summary>
 /// Extracts entities and relationships from text using GPT-4o with dedicated extraction client
+/// NOW SCHEMA-DRIVEN: Relationships are validated against authoritative schema
 /// </summary>
 public class GraphExtractionService
 {
@@ -18,12 +21,17 @@ public class GraphExtractionService
     private readonly EmbeddingService _embeddingService;
     private readonly GraphStorageService _graphStorage;
     private readonly ConversationHistoryService _conversationHistory;
+    private readonly IRelationshipSchemaProvider _schemaProvider;
+    private readonly ILogger<GraphExtractionService> _logger;
+    private readonly string _extractionPromptTemplate;
 
     public GraphExtractionService(
         IOptions<AzureOpenAIOptions> options,
         EmbeddingService embeddingService,
         GraphStorageService graphStorage,
-        ConversationHistoryService conversationHistory)
+        ConversationHistoryService conversationHistory,
+        IRelationshipSchemaProvider schemaProvider,
+        ILogger<GraphExtractionService> logger)
     {
         var config = options.Value;
         
@@ -40,10 +48,27 @@ public class GraphExtractionService
         _embeddingService = embeddingService;
         _graphStorage = graphStorage;
         _conversationHistory = conversationHistory;
+        _schemaProvider = schemaProvider;
+        _logger = logger;
+        
+        // Load extraction prompt template from file
+        var templatePath = Path.Combine(AppContext.BaseDirectory, "Configuration", "extraction-prompt.txt");
+        if (File.Exists(templatePath))
+        {
+            _extractionPromptTemplate = File.ReadAllText(templatePath);
+            logger.LogInformation("[GraphExtractionService] Loaded extraction prompt template from {Path}", templatePath);
+        }
+        else
+        {
+            // Fallback to embedded template
+            _extractionPromptTemplate = GetDefaultExtractionPromptTemplate();
+            logger.LogWarning("[GraphExtractionService] Template file not found at {Path}, using default embedded template", templatePath);
+        }
     }
 
     /// <summary>
     /// Extract knowledge graph with canonicalization and deduplication
+    /// NOW SCHEMA-DRIVEN: Uses dynamic extraction instructions from schema
     /// </summary>
     public async Task<KnowledgeGraph> ExtractKnowledgeGraphAsync(
         string userMessage, 
@@ -55,54 +80,23 @@ public class GraphExtractionService
         // Get last mentioned entity hint for pronoun resolution
         var lastEntityHint = _conversationHistory.GetLastMentionedEntityName();
         
-        var extractionPrompt = $@"You are a STRICT knowledge graph extraction engine.
-Your job is to extract business-agnostic entities and relationships from conversation messages.
-These will be stored in a universal memory system inside Azure Bot Service.
-
-=== Input ===
-USER: {userMessage}
-ASSISTANT: {assistantResponse}
-
-{(string.IsNullOrEmpty(conversationHistory) ? "" : $"=== Previous Turns ===\n{conversationHistory}\n")}
-{(string.IsNullOrEmpty(lastEntityHint) ? "" : $"=== Pronoun Resolution Hint ===\nLast referenced entity: {lastEntityHint}\n")}
-{(!string.IsNullOrWhiteSpace(userIdentity) && userIdentity != "USER" ? $"=== User Identity ===\nUse '{userIdentity}' instead of the token USER.\n" : "")}
-
-=== Extraction Rules ===
-
-1. Entities:
-   Extract ANY meaningful noun phrase that represents a business concept:
-   - orders, bookings, tickets, invoices, accounts
-   - hotels, products, locations, restaurants
-   - dates, time ranges, schedules, events
-   - policies, statuses, categories, technologies
-   - people only if explicitly named
-   Do NOT create entities called 'USER' or 'ASSISTANT'.
-
-2. Relationships:
-   Extract semantic links that describe how entities relate:
-   - BELONGS_TO, PART_OF, APPLIES_TO, LOCATED_IN
-   - CREATED_BY, UPDATED_BY, REQUESTED_BY
-   - ASSOCIATED_WITH, DEPENDS_ON, RESOLVES, UPDATES
-   - OWNS, PURCHASED, BOOKED_BY, CANCELLED_BY
-
-3. Pronouns:
-   Resolve 'it', 'this', 'that', 'they' to the last referenced entity when applicable.
-
-4. User identity:
-   If the user says 'my name is X', 'I am X', or 'call me X',
-   mark that entity with ""isUserIdentity"": true.
-
-5. Output format:
-   Return ONLY valid JSON. No commentary. No markdown fences.
-
-{{
-  ""entities"": [
-    {{""name"": ""EntityName"", ""type"": ""Person|Organization|Product|Location|Concept|Skill|Event|Technology|Policy|Booking|Order|Ticket"", ""isUserIdentity"": false, ""properties"": {{}}}}
-  ],
-  ""relationships"": [
-    {{""source"": ""EntityA"", ""target"": ""EntityB"", ""type"": ""RELATIONSHIP_TYPE"", ""properties"": {{}}}}
-  ]
-}}";
+        // Generate extraction instructions dynamically from schema
+        var schemaInstructions = _schemaProvider.GenerateExtractionInstructions();
+        
+        // Build prompt from template with dynamic replacements
+        var extractionPrompt = _extractionPromptTemplate
+            .Replace("{UserMessage}", userMessage)
+            .Replace("{AssistantResponse}", assistantResponse)
+            .Replace("{ConversationHistory}", string.IsNullOrEmpty(conversationHistory) 
+                ? "" 
+                : $"PREVIOUS_TURNS:\n{conversationHistory}\n")
+            .Replace("{PronounHint}", string.IsNullOrEmpty(lastEntityHint) 
+                ? "" 
+                : $"PRONOUN_RESOLUTION_HINT:\nThe most recently referenced entity is: {lastEntityHint}\n")
+            .Replace("{UserIdentityInstruction}", (!string.IsNullOrWhiteSpace(userIdentity) && userIdentity != "USER") 
+                ? $"USER_IDENTITY:\nThe real user identity is \"{userIdentity}\".\nUse this instead of USER.\n" 
+                : "")
+            .Replace("{SchemaInstructions}", schemaInstructions);
 
         try
         {
@@ -234,17 +228,32 @@ ASSISTANT: {assistantResponse}
             graph.Entities.Add(entity);
         }
 
-        // Process relationships with deduplication
+        // Process relationships with deduplication AND SCHEMA VALIDATION
         var relationshipKeys = new HashSet<string>();
+        int invalidRelationshipsDropped = 0;
         
         foreach (var r in extracted.Relationships ?? new List<ExtractedRelationship>())
         {
+            // CRITICAL: Validate against schema
+            if (!_schemaProvider.IsValidRelationshipType(r.Type))
+            {
+                _logger.LogWarning(
+                    "[GraphExtractionService] Dropping invalid relationship type: {Type} ({Source} -> {Target}). Not in schema.",
+                    r.Type, r.Source, r.Target
+                );
+                invalidRelationshipsDropped++;
+                continue; // Drop silently
+            }
+            
             var sourceCanonical = EntityCanonicalization.CanonicalizeName(r.Source);
             var targetCanonical = EntityCanonicalization.CanonicalizeName(r.Target);
 
             if (!entityMap.ContainsKey(sourceCanonical) || !entityMap.ContainsKey(targetCanonical))
             {
-                Console.WriteLine($"[GraphExtractionService] Skipping relationship - entity not found: {r.Source} -> {r.Target}");
+                _logger.LogDebug(
+                    "[GraphExtractionService] Skipping relationship - entity not found: {Source} -> {Target}",
+                    r.Source, r.Target
+                );
                 continue;
             }
 
@@ -281,6 +290,14 @@ ASSISTANT: {assistantResponse}
             }
         }
 
+        if (invalidRelationshipsDropped > 0)
+        {
+            _logger.LogInformation(
+                "[GraphExtractionService] Schema validation: Dropped {Count} invalid relationships",
+                invalidRelationshipsDropped
+            );
+        }
+
         return graph;
     }
 
@@ -309,6 +326,138 @@ ASSISTANT: {assistantResponse}
         }
         
         return jsonText.Trim();
+    }
+
+    /// <summary>
+    /// Get default extraction prompt template (fallback if file not found)
+    /// </summary>
+    private static string GetDefaultExtractionPromptTemplate()
+    {
+        return @"You are a STRICT, DETERMINISTIC knowledge graph extraction engine.
+
+Your output is consumed by an automated system.
+Any deviation from the schema will break downstream pipelines.
+
+You MUST:
+- Follow the schema EXACTLY
+- Return ONLY valid JSON
+- Never include explanations, comments, or markdown
+- Never invent entity types or relationship types
+- Never create duplicate entities
+- Never output USER or ASSISTANT as entities
+
+Failure to follow these rules is a critical error.
+
+Your task is to extract structured knowledge from the conversation below
+and convert it into a normalized knowledge graph.
+
+This graph represents long-term memory.
+
+==================================================
+CONVERSATION
+==================================================
+
+USER_MESSAGE:
+{UserMessage}
+
+ASSISTANT_RESPONSE:
+{AssistantResponse}
+
+{ConversationHistory}
+
+{PronounHint}
+
+{UserIdentityInstruction}
+
+==================================================
+ONTOLOGY (STRICT)
+==================================================
+
+You are ONLY allowed to use the following entity types:
+
+ENTITY_TYPES:
+- Person
+- Organization
+- Product
+- Location
+- Technology
+- Policy
+- Event
+- Booking
+- Order
+- Ticket
+- Concept
+- Skill
+
+You are ONLY allowed to use the following relationship types:
+
+{SchemaInstructions}
+
+DO NOT invent new types.
+DO NOT guess relationships.
+If unsure, OMIT.
+
+==================================================
+EXTRACTION RULES
+==================================================
+
+ENTITY RULES:
+1. Extract entities ONLY if they represent a stable, real-world concept.
+2. Normalize names (no punctuation, no casing variants).
+3. Do NOT create duplicate entities for aliases.
+4. If an entity refers to the user, use the USER_IDENTITY value.
+5. If the user introduces their name (""I am X""), mark that entity as isUserIdentity = true.
+
+RELATIONSHIP RULES:
+1. Relationships must be directional (source → target).
+2. Relationships must reflect explicit or strongly implied facts.
+3. Do NOT infer speculative relationships.
+4. Do NOT repeat the same relationship twice.
+
+PRONOUN RULES:
+1. Resolve pronouns (""he"", ""she"", ""it"", ""they"", ""this"") using PRONOUN_RESOLUTION_HINT.
+2. If resolution is ambiguous, SKIP extraction.
+
+STATEMENT VS QUESTION:
+1. If the user is stating a fact, extract it.
+2. If the user is asking a question, extract NOTHING unless the assistant response states a fact.
+
+==================================================
+OUTPUT SCHEMA (MANDATORY)
+==================================================
+
+Return ONLY the following JSON structure:
+
+{{
+  ""entities"": [
+    {{
+      ""name"": ""string"",
+      ""type"": ""EntityType"",
+      ""isUserIdentity"": false,
+      ""properties"": {{}}
+    }}
+  ],
+  ""relationships"": [
+    {{
+      ""source"": ""EntityName"",
+      ""target"": ""EntityName"",
+      ""type"": ""RELATIONSHIP_TYPE"",
+      ""properties"": {{}}
+    }}
+  ]
+}}
+
+==================================================
+FINAL CHECK
+==================================================
+
+Before responding:
+- Validate JSON correctness
+- Ensure schema compliance
+- Ensure no forbidden tokens appear
+- Ensure no hallucinated entities or relationships
+
+Return the JSON now.";
     }
 
     // Internal DTOs for JSON deserialization

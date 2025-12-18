@@ -3,7 +3,7 @@ using System.Text.Json;
 using VectorRAGTestApp.Models;
 using VectorRAGTestApp.Utilities;
 
-namespace VectorRAGTestApp.Services;
+namespace VectorRAGTestApp.Services.LocalRAG;
 
 /// <summary>
 /// Stores and queries knowledge graph in Cosmos DB with efficient traversal and deduplication
@@ -418,63 +418,14 @@ public class GraphStorageService
 
     /// <summary>
     /// Get user's real identity from knowledge graph (NOT "USER")
+    /// NOTE: With new architecture, entities are in Neo4j. This is a legacy method.
+    /// Returns "USER" as placeholder since entity data is now in GraphRAG/Neo4j.
     /// </summary>
     public async Task<string> GetUserIdentityAsync(string globalUserId)
     {
-        try
-        {
-            // First, try to find entity marked as user's identity (most recently updated)
-            var identityQuery = @"SELECT * FROM c 
-                                 WHERE c.globalUserId = @userId 
-                                 AND c.isUserIdentity = true
-                                 ORDER BY c.updatedAt DESC";
-            
-            var identityQueryDef = new QueryDefinition(identityQuery)
-                .WithParameter("@userId", globalUserId);
-
-            var identityIterator = _entityContainer.GetItemQueryIterator<Entity>(identityQueryDef);
-            
-            if (identityIterator.HasMoreResults)
-            {
-                var response = await identityIterator.ReadNextAsync();
-                var userEntity = response.FirstOrDefault();
-                if (userEntity != null)
-                {
-                    Console.WriteLine($"[GraphStorageService] Found user identity: {userEntity.Name}");
-                    return userEntity.Name;
-                }
-            }
-            
-            // Fallback: try most recent Person entity (excluding 'user')
-            var query = @"SELECT * FROM c 
-                         WHERE c.globalUserId = @userId 
-                         AND c.type = 'Person' 
-                         AND c.canonicalName != 'user'
-                         ORDER BY c.updatedAt DESC";
-            
-            var queryDefinition = new QueryDefinition(query)
-                .WithParameter("@userId", globalUserId);
-
-            var iterator = _entityContainer.GetItemQueryIterator<Entity>(queryDefinition);
-            
-            if (iterator.HasMoreResults)
-            {
-                var response = await iterator.ReadNextAsync();
-                var person = response.FirstOrDefault();
-                if (person != null)
-                {
-                    Console.WriteLine($"[GraphStorageService] Using most recent Person as identity: {person.Name}");
-                    return person.Name;
-                }
-            }
-
-            return "USER"; // Fallback if no real identity found
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[GraphStorageService] GetUserIdentity failed: {ex.Message}");
-            return "USER";
-        }
+        // TODO: Query Neo4j for user identity instead of Cosmos DB
+        // For now, return placeholder since entities are stored in Neo4j (GraphRAG)
+        return await Task.FromResult("USER");
     }
 
     /// <summary>

@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Mvc;
 using VectorRAGTestApp.Models;
 using VectorRAGTestApp.Services;
+using VectorRAGTestApp.Services.VectorRAG;
+using VectorRAGTestApp.Services.GraphRAG;
+using VectorRAGTestApp.Services.LocalRAG;
 
 namespace VectorRAGTestApp.Controllers;
 
@@ -11,7 +14,9 @@ public class RagController : ControllerBase
     private readonly EmbeddingService _embeddingService;
     private readonly VectorStorageService _vectorStorageService;
     private readonly GraphStorageService _graphStorageService;
-    private readonly GraphExtractionService _graphExtractionService;
+    private readonly IGraphQueryService _graphQueryService; // NEW: Interface-based graph queries
+    private readonly IAsyncKnowledgeExtractionService _asyncExtraction; // NEW: Async extraction
+    private readonly IAsyncVectorStorageService _asyncVectorStorage; // NEW: Async vector storage
     private readonly ChatCompletionService _chatService;
     private readonly ConversationHistoryService _conversationHistory;
     private readonly IConfiguration _config;
@@ -21,7 +26,9 @@ public class RagController : ControllerBase
         EmbeddingService embeddingService,
         VectorStorageService vectorStorageService,
         GraphStorageService graphStorageService,
-        GraphExtractionService graphExtractionService,
+        IGraphQueryService graphQueryService,
+        IAsyncKnowledgeExtractionService asyncExtraction,
+        IAsyncVectorStorageService asyncVectorStorage,
         ChatCompletionService chatService,
         ConversationHistoryService conversationHistory,
         IConfiguration config,
@@ -30,7 +37,9 @@ public class RagController : ControllerBase
         _embeddingService = embeddingService;
         _vectorStorageService = vectorStorageService;
         _graphStorageService = graphStorageService;
-        _graphExtractionService = graphExtractionService;
+        _graphQueryService = graphQueryService;
+        _asyncExtraction = asyncExtraction;
+        _asyncVectorStorage = asyncVectorStorage;
         _chatService = chatService;
         _conversationHistory = conversationHistory;
         _config = config;
@@ -43,18 +52,25 @@ public class RagController : ControllerBase
     [HttpPost("query")]
     public async Task<IActionResult> Query([FromBody] RagQueryRequest request)
     {
+        var requestStopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             // ⚠️ DEMO MODE: Hardcode all users to single global identity
             const string hardcodedUser = "global-demo-user";
             var globalUserId = hardcodedUser;
             
+            _logger.LogInformation("[RAG Query] Starting | Mode={Mode} | Query={Query}", request.Mode, request.Message);
             _logger.LogWarning("⚠️ Using Hardcoded User Identity: {GlobalUserId} (Original: {OriginalUserId})", 
                 globalUserId, request.UserId);
 
             var response = new RagQueryResponse();
+            
+            // ⏱️ LATENCY: Embedding generation
+            var embeddingStopwatch = System.Diagnostics.Stopwatch.StartNew();
             var questionEmbedding = await _embeddingService.GenerateEmbeddingAsync(request.Message);
             var embeddingArray = questionEmbedding.ToArray(); // Convert for storage methods
+            embeddingStopwatch.Stop();
+            _logger.LogInformation("[⏱️ Latency] Embedding generation: {Ms}ms", embeddingStopwatch.ElapsedMilliseconds);
 
             if (request.Mode.Equals("Hybrid", StringComparison.OrdinalIgnoreCase))
             {
@@ -63,12 +79,25 @@ public class RagController : ControllerBase
                 var maxDepth = int.Parse(_config["RAG:GraphMaxDepth"] ?? "2");
                 var maxNodes = int.Parse(_config["RAG:GraphMaxNodes"] ?? "50");
 
-                // Get user identity
-                var userIdentity = await _graphStorageService.GetUserIdentityAsync(globalUserId);
+                // Get user identity from Neo4j
+                var userIdentity = await _graphQueryService.GetUserIdentityAsync(globalUserId);
                 response.UserIdentity = userIdentity;
 
-                // Vector search
-                var vectorResults = await _vectorStorageService.SearchAsync(globalUserId, questionEmbedding, topK);
+                // ⏱️ OPTIMIZATION: Execute vector search and seed entity lookup in parallel
+                var parallelStopwatch = System.Diagnostics.Stopwatch.StartNew();
+                
+                var vectorSearchTask = _vectorStorageService.SearchAsync(globalUserId, questionEmbedding, topK);
+                var seedEntitiesTask = _graphQueryService.FindSeedEntitiesByEmbeddingAsync(globalUserId, embeddingArray, 5);
+                
+                await Task.WhenAll(vectorSearchTask, seedEntitiesTask);
+                
+                var vectorResults = vectorSearchTask.Result;
+                var seedEntities = seedEntitiesTask.Result;
+                
+                parallelStopwatch.Stop();
+                _logger.LogInformation("[⏱️ Latency - PARALLEL Phase 1] Vector search + Seed entities: {Ms}ms", 
+                    parallelStopwatch.ElapsedMilliseconds);
+                
                 response.RetrievedVectorDocuments = vectorResults.Select(d => new VectorDocumentDto
                 {
                     Text = d.Text,
@@ -76,12 +105,18 @@ public class RagController : ControllerBase
                     Similarity = 0 // Similarity already used for ranking
                 }).ToList();
 
-                // Graph search
-                var graphContext = await _graphStorageService.GetGraphContextAsync(
-                    request.Message, embeddingArray, globalUserId, maxDepth, maxNodes, userIdentity);
+                // ⏱️ OPTIMIZATION: Execute graph context and graph query in parallel (reusing seed entities)
+                var graphStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 
-                var graphResult = await _graphStorageService.QueryGraphAsync(
-                    request.Message, embeddingArray, globalUserId, maxDepth, maxNodes);
+                var graphQueryTask = _graphQueryService.QueryGraphAsync(globalUserId, seedEntities, maxDepth, maxNodes);
+                
+                // Format context while graph query is running (on same data)
+                var graphResult = await graphQueryTask;
+                var graphContext = FormatGraphContextLocally(graphResult, userIdentity);
+                
+                graphStopwatch.Stop();
+                _logger.LogInformation("[⏱️ Latency - PARALLEL Phase 2] Graph query + formatting: {Ms}ms", 
+                    graphStopwatch.ElapsedMilliseconds);
 
                 response.Entities = graphResult.Entities.Select(e => new EntityDto
                 {
@@ -115,46 +150,38 @@ public class RagController : ControllerBase
                 response.Context = context;
                 response.GraphFacts = graphContext.Split('\n').Where(l => l.StartsWith("- ")).ToList();
 
-                // Generate answer
+                // ⏱️ LATENCY: LLM answer generation
+                var llmStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 response.Answer = await _chatService.GetAnswerAsync(request.Message, context, userIdentity);
+                llmStopwatch.Stop();
+                _logger.LogInformation("[⏱️ Latency] LLM answer generation: {Ms}ms", llmStopwatch.ElapsedMilliseconds);
+                
                 _logger.LogInformation("[Hybrid Mode] Answer generated | Question: {Question} | Answer: {Answer} | UserIdentity: {UserIdentity}",
                     request.Message, response.Answer, userIdentity);
 
-                // Store in vector DB
-                await StoreQuestionAnswerAsync(globalUserId, request.Message, response.Answer, questionEmbedding);
-
-                // Extract graph
-                var recentContext = _conversationHistory.GetRecentContext();
-                var graph = await _graphExtractionService.ExtractKnowledgeGraphAsync(
-                    request.Message, response.Answer, globalUserId, recentContext, userIdentity);
-
-                _logger.LogInformation("[Hybrid Mode] Extracted Knowledge Graph | Entities: {EntityCount} | Relationships: {RelationshipCount}",
-                    graph.Entities.Count, graph.Relationships.Count);
-                
-                foreach (var entity in graph.Entities)
+                // ASYNC VECTOR STORAGE: Queue vector writes to run in background (non-blocking)
+                await _asyncVectorStorage.QueueStorageAsync(new Services.VectorRAG.VectorStorageRequest
                 {
-                    _logger.LogInformation("  → Entity: {Name} ({Type}) | IsUserIdentity: {IsUserIdentity}",
-                        entity.Name, entity.Type, entity.IsUserIdentity);
-                }
-                
-                foreach (var rel in graph.Relationships)
+                    UserId = globalUserId,
+                    Question = request.Message,
+                    Answer = response.Answer,
+                    QuestionEmbedding = questionEmbedding
+                });
+
+                // ASYNC EXTRACTION: Queue extraction to run in background
+                // This does NOT block the user response
+                await _asyncExtraction.QueueExtractionAsync(new Services.GraphRAG.ExtractionRequest
                 {
-                    var sourceName = graph.Entities.FirstOrDefault(e => e.Id == rel.SourceEntityId)?.Name ?? "Unknown";
-                    var targetName = graph.Entities.FirstOrDefault(e => e.Id == rel.TargetEntityId)?.Name ?? "Unknown";
-                    _logger.LogInformation("  → Relationship: {Source} --[{Type}]--> {Target}",
-                        sourceName, rel.RelationType, targetName);
-                }
+                    UserMessage = request.Message,
+                    AssistantResponse = response.Answer,
+                    GlobalUserId = globalUserId,
+                    ConversationHistory = _conversationHistory.GetRecentContext(),
+                    UserIdentity = userIdentity
+                });
+
+                _logger.LogDebug("[Hybrid Mode] Extraction queued for background processing");
 
                 _conversationHistory.AddTurn(request.Message, response.Answer);
-
-                foreach (var entity in graph.Entities)
-                {
-                    await _graphStorageService.UpsertEntityAsync(entity);
-                }
-                foreach (var rel in graph.Relationships)
-                {
-                    await _graphStorageService.UpsertRelationshipAsync(rel);
-                }
             }
             else if (request.Mode.Equals("Graph", StringComparison.OrdinalIgnoreCase))
             {
@@ -162,7 +189,8 @@ public class RagController : ControllerBase
                 var maxDepth = int.Parse(_config["RAG:GraphMaxDepth"] ?? "2");
                 var maxNodes = int.Parse(_config["RAG:GraphMaxNodes"] ?? "50");
 
-                var userIdentity = await _graphStorageService.GetUserIdentityAsync(globalUserId);
+                // Get user identity from Neo4j
+                var userIdentity = await _graphQueryService.GetUserIdentityAsync(globalUserId);
                 response.UserIdentity = userIdentity;
 
                 var context = await _graphStorageService.GetGraphContextAsync(
@@ -197,44 +225,32 @@ public class RagController : ControllerBase
                 _logger.LogInformation("[Graph Mode] Answer generated | Question: {Question} | Answer: {Answer} | UserIdentity: {UserIdentity}",
                     request.Message, response.Answer, userIdentity);
 
+                // ASYNC EXTRACTION: Queue extraction to run in background
                 var recentContext = _conversationHistory.GetRecentContext();
-                var graph = await _graphExtractionService.ExtractKnowledgeGraphAsync(
-                    request.Message, response.Answer, globalUserId, recentContext, userIdentity);
+                await _asyncExtraction.QueueExtractionAsync(new Services.GraphRAG.ExtractionRequest
+                {
+                    UserMessage = request.Message,
+                    AssistantResponse = response.Answer,
+                    GlobalUserId = globalUserId,
+                    ConversationHistory = recentContext,
+                    UserIdentity = userIdentity
+                });
 
-                _logger.LogInformation("[Graph Mode] Extracted Knowledge Graph | Entities: {EntityCount} | Relationships: {RelationshipCount}",
-                    graph.Entities.Count, graph.Relationships.Count);
-                
-                foreach (var entity in graph.Entities)
-                {
-                    _logger.LogInformation("  → Entity: {Name} ({Type}) | IsUserIdentity: {IsUserIdentity}",
-                        entity.Name, entity.Type, entity.IsUserIdentity);
-                }
-                
-                foreach (var rel in graph.Relationships)
-                {
-                    var sourceName = graph.Entities.FirstOrDefault(e => e.Id == rel.SourceEntityId)?.Name ?? "Unknown";
-                    var targetName = graph.Entities.FirstOrDefault(e => e.Id == rel.TargetEntityId)?.Name ?? "Unknown";
-                    _logger.LogInformation("  → Relationship: {Source} --[{Type}]--> {Target}",
-                        sourceName, rel.RelationType, targetName);
-                }
+                _logger.LogDebug("[Graph Mode] Extraction queued for background processing");
 
                 _conversationHistory.AddTurn(request.Message, response.Answer);
-
-                foreach (var entity in graph.Entities)
-                {
-                    await _graphStorageService.UpsertEntityAsync(entity);
-                }
-                foreach (var rel in graph.Relationships)
-                {
-                    await _graphStorageService.UpsertRelationshipAsync(rel);
-                }
             }
             else // Vector mode
             {
                 // Vector RAG Mode
                 var topK = int.Parse(_config["RAG:VectorTopK"] ?? "15");
                 
+                // ⏱️ LATENCY: Vector search
+                var vectorSearchStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 var vectorResults = await _vectorStorageService.SearchAsync(globalUserId, questionEmbedding, topK);
+                vectorSearchStopwatch.Stop();
+                _logger.LogInformation("[⏱️ Latency] Vector search: {Ms}ms", vectorSearchStopwatch.ElapsedMilliseconds);
+                
                 response.RetrievedVectorDocuments = vectorResults.Select(d => new VectorDocumentDto
                 {
                     Text = d.Text,
@@ -245,19 +261,36 @@ public class RagController : ControllerBase
                 var context = string.Join("\n\n", vectorResults.Select((doc, idx) => $"[{idx + 1}] {doc.Text}"));
                 response.Context = context;
 
+                // ⏱️ LATENCY: LLM answer generation
+                var llmStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 response.Answer = await _chatService.GetAnswerAsync(request.Message, context);
+                llmStopwatch.Stop();
+                _logger.LogInformation("[⏱️ Latency] LLM answer generation: {Ms}ms", llmStopwatch.ElapsedMilliseconds);
+                
                 _logger.LogInformation("[Vector Mode] Answer generated | Question: {Question} | Answer: {Answer}",
                     request.Message, response.Answer);
 
-                await StoreQuestionAnswerAsync(globalUserId, request.Message, response.Answer, questionEmbedding);
+                // ASYNC VECTOR STORAGE: Queue vector writes to run in background (non-blocking)
+                await _asyncVectorStorage.QueueStorageAsync(new Services.VectorRAG.VectorStorageRequest
+                {
+                    UserId = globalUserId,
+                    Question = request.Message,
+                    Answer = response.Answer,
+                    QuestionEmbedding = questionEmbedding
+                });
             }
 
-            _logger.LogInformation("RAG Query completed successfully");
+            requestStopwatch.Stop();
+            _logger.LogInformation("[RAG Query] Completed | Mode={Mode} | Latency={LatencyMs}ms", 
+                request.Mode, requestStopwatch.ElapsedMilliseconds);
+
             return Ok(response);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error processing RAG query");
+            requestStopwatch.Stop();
+            _logger.LogError(ex, "[RAG Query] Failed | Latency={LatencyMs}ms | Error={Error}", 
+                requestStopwatch.ElapsedMilliseconds, ex.Message);
             return StatusCode(500, new { error = ex.Message });
         }
     }
@@ -478,5 +511,35 @@ public class RagController : ControllerBase
     private async Task<List<Relationship>> GetAllRelationshipsAsync(string userId)
     {
         return await _graphStorageService.GetAllRelationshipsAsync(userId);
+    }
+
+    /// <summary>
+    /// Format graph context locally (avoids duplicate seed entity lookup)
+    /// </summary>
+    private string FormatGraphContextLocally(GraphQueryResult graphResult, string? userIdentity)
+    {
+        if (graphResult.Entities.Count == 0)
+        {
+            return "No relevant information found in knowledge graph.";
+        }
+
+        var facts = new List<string>();
+
+        // Add user identity if available
+        if (!string.IsNullOrEmpty(userIdentity) && userIdentity != "USER")
+        {
+            facts.Add($"- User identity: {userIdentity}");
+        }
+
+        // Format relationships
+        foreach (var rel in graphResult.Relationships)
+        {
+            var source = graphResult.Entities.FirstOrDefault(e => e.Id == rel.SourceEntityId)?.Name ?? "Unknown";
+            var target = graphResult.Entities.FirstOrDefault(e => e.Id == rel.TargetEntityId)?.Name ?? "Unknown";
+            var relType = rel.RelationType.ToLower().Replace('_', ' ');
+            facts.Add($"- {source} {relType} {target}");
+        }
+
+        return string.Join("\n", facts);
     }
 }

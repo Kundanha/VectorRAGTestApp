@@ -1,7 +1,7 @@
 using VectorRAGTestApp.Models;
 using VectorRAGTestApp.Utilities;
 
-namespace VectorRAGTestApp.Services;
+namespace VectorRAGTestApp.Services.VectorRAG;
 
 /// <summary>
 /// Maintains conversation history and tracks last mentioned entity for pronoun resolution
