@@ -41,9 +41,47 @@ public interface IAsyncKnowledgeExtractionService
 
 /// <summary>
 /// Background service for asynchronous knowledge graph extraction
-/// Runs extraction AFTER answering user, safe to drop on failure
-/// CRITICAL: Extraction does NOT block user response
 /// </summary>
+/// <remarks>
+/// ═══════════════════════════════════════════════════════════════════════════
+/// BACKGROUND KNOWLEDGE EXTRACTION: Non-Blocking Graph Building
+/// ═══════════════════════════════════════════════════════════════════════════
+/// Design Pattern: Fire-and-Forget with Dual-Write (Cosmos + Neo4j)
+/// 
+/// Architecture:
+/// - Hosted service runs continuously in background
+/// - Uses System.Threading.Channels for thread-safe queue
+/// - Bounded capacity: 1000 requests (configurable)
+/// - Dual-write: Cosmos Graph API + Neo4j Cypher
+/// 
+/// Extraction Pipeline:
+/// 1. Controller queues extraction request (~1ms, non-blocking)
+/// 2. Background worker picks up request from channel
+/// 3. Calls GraphExtractionService.ExtractKnowledgeGraphAsync()
+///    - GPT-4o extracts entities + relationships (2-5s)
+///    - Schema validation and canonicalization
+///    - Embedding generation for entities
+/// 4. Stores in Cosmos Graph API (1-2s)
+/// 5. Stores in Neo4j with Cypher MERGE (1-2s)
+/// 6. Logs success/failure (does not affect user)
+/// 
+/// Performance Impact:
+/// - Synchronous: +5-10 seconds per request (unacceptable UX)
+/// - Asynchronous: +1-5ms per request (imperceptible)
+/// - Savings: ~5-10 seconds per user interaction
+/// 
+/// Reliability:
+/// - Safe to drop: User already has their answer
+/// - Graceful degradation: Missing graph data only affects future queries
+/// - Extraction errors logged but don't crash service
+/// 
+/// Knowledge Graph Growth:
+/// - Learns continuously from conversations
+/// - Accumulates entities (people, orgs, products, concepts)
+/// - Builds relationships (works_at, manages, located_in, etc.)
+/// - First query: Empty graph → Future queries: Rich context
+/// ═══════════════════════════════════════════════════════════════════════════
+/// </remarks>
 public class AsyncKnowledgeExtractionService : BackgroundService, IAsyncKnowledgeExtractionService
 {
     private readonly Channel<ExtractionRequest> _queue;

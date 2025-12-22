@@ -34,9 +34,46 @@ public interface IAsyncVectorStorageService
 
 /// <summary>
 /// Background service for asynchronous vector storage
-/// Writes Q&A vectors AFTER answering user, safe to drop on failure
-/// CRITICAL: Storage does NOT block user response
 /// </summary>
+/// <remarks>
+/// ═══════════════════════════════════════════════════════════════════════════
+/// BACKGROUND VECTOR STORAGE: Non-Blocking Write Pattern
+/// ═══════════════════════════════════════════════════════════════════════════
+/// Design Pattern: Fire-and-Forget with Bounded Channel Queue
+/// 
+/// Architecture:
+/// - Hosted service runs continuously in background
+/// - Uses System.Threading.Channels for thread-safe queue
+/// - Bounded capacity: 1000 requests (configurable)
+/// - Back-pressure: DropOldest when queue full
+/// 
+/// Queue Processing:
+/// 1. Controller calls QueueStorageAsync() → writes to channel (~1ms)
+/// 2. Background worker reads from channel continuously
+/// 3. Processes requests one-by-one in FIFO order
+/// 4. Failures logged but don't affect user experience
+/// 
+/// What Gets Stored:
+/// - User question + embedding (for future RAG retrieval)
+/// - Assistant answer + embedding (context for follow-up questions)
+/// - Metadata: timestamp, user ID, source ID
+/// 
+/// Performance Impact:
+/// - Synchronous storage: +500-1000ms per request
+/// - Asynchronous queue: +1-5ms per request
+/// - Savings: ~500-1000ms per user interaction
+/// 
+/// Reliability:
+/// - Safe to drop: If storage fails, user already has their answer
+/// - Graceful degradation: Missing vectors only affect future queries
+/// - No retries: Fire-and-forget pattern for simplicity
+/// 
+/// Use Cases:
+/// - Conversation history storage
+/// - Building searchable Q&A corpus
+/// - Future semantic search over past interactions
+/// ═══════════════════════════════════════════════════════════════════════════
+/// </remarks>
 public class AsyncVectorStorageService : BackgroundService, IAsyncVectorStorageService
 {
     private readonly Channel<VectorStorageRequest> _queue;

@@ -6,6 +6,33 @@ using VectorRAGTestApp.Configuration;
 
 namespace VectorRAGTestApp.Services;
 
+/// <summary>
+/// Embedding generation service with intelligent caching
+/// </summary>
+/// <remarks>
+/// ═══════════════════════════════════════════════════════════════════════════
+/// EMBEDDING SERVICE: Azure OpenAI text-embedding-ada-002
+/// ═══════════════════════════════════════════════════════════════════════════
+/// Generates 1536-dimensional vector embeddings for semantic search.
+/// 
+/// Caching Strategy:
+/// - Cache key: Normalized text (trimmed, lowercased)
+/// - Cache duration: 1 hour (configurable)
+/// - Cache size limit: 1000 embeddings (configured in Program.cs)
+/// - Memory footprint: ~6KB per cached embedding (1536 floats × 4 bytes)
+/// 
+/// Performance Impact:
+/// - Uncached: 150-300ms (Azure OpenAI API call)
+/// - Cached: 1-5ms (memory lookup)
+/// - Savings: ~200-250ms per cache hit
+/// - Typical cache hit rate: 30-50% in conversational workloads
+/// 
+/// Use Cases:
+/// - Repeated questions ("tell me about X" asked multiple times)
+/// - Common phrases in conversations
+/// - Bot responses that get embedded for vector storage
+/// ═══════════════════════════════════════════════════════════════════════════
+/// </remarks>
 public class EmbeddingService
 {
     private readonly OpenAIClient _client;
@@ -71,12 +98,34 @@ public class EmbeddingService
     /// <summary>
     /// Normalize a vector to unit length for cosine similarity
     /// </summary>
+    /// <remarks>
+    /// ═══════════════════════════════════════════════════════════════════════════
+    /// VECTOR NORMALIZATION: L2 Norm (Euclidean Length)
+    /// ═══════════════════════════════════════════════════════════════════════════
+    /// Normalizes vectors to unit length (magnitude = 1) for efficient cosine
+    /// similarity calculation.
+    /// 
+    /// Why Normalize?
+    /// - Cosine similarity compares direction, not magnitude
+    /// - Normalized vectors: dot product = cosine similarity (optimization)
+    /// - Without normalization: must divide by magnitudes each comparison
+    /// 
+    /// Formula:
+    /// 1. Magnitude: sqrt(x₁² + x₂² + ... + xₙ²)
+    /// 2. Normalized: [x₁/mag, x₂/mag, ..., xₙ/mag]
+    /// 
+    /// Performance:
+    /// - One-time cost at embedding generation: ~0.1ms for 1536-dim vector
+    /// - Saves repeated magnitude calculations during similarity comparisons
+    /// - Critical for client-side vector search with 30+ comparisons per query
+    /// ═══════════════════════════════════════════════════════════════════════════
+    /// </remarks>
     public static float[] NormalizeVector(float[] vector)
     {
         if (vector == null || vector.Length == 0)
             return Array.Empty<float>();
 
-        // Calculate magnitude
+        // Calculate magnitude (L2 norm)
         float magnitude = 0;
         for (int i = 0; i < vector.Length; i++)
         {

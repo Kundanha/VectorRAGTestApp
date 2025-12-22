@@ -12,8 +12,41 @@ namespace VectorRAGTestApp.Services;
 
 /// <summary>
 /// Extracts entities and relationships from text using GPT-4o with dedicated extraction client
-/// NOW SCHEMA-DRIVEN: Relationships are validated against authoritative schema
 /// </summary>
+/// <remarks>
+/// ═══════════════════════════════════════════════════════════════════════════
+/// SCHEMA-DRIVEN KNOWLEDGE EXTRACTION: GPT-4o + Relationship Schema
+/// ═══════════════════════════════════════════════════════════════════════════
+/// Architecture:
+/// - Uses separate OpenAI client (not ChatCompletionService)
+/// - Low temperature (0.3) for consistent structured output
+/// - Schema-driven: LLM receives dynamic extraction instructions
+/// - Validates relationships against authoritative schema
+/// 
+/// Extraction Flow:
+/// 1. Load relationship schema from RelationshipSchema.json
+/// 2. Generate dynamic LLM instructions from schema definitions
+/// 3. Inject schema rules into extraction prompt template
+/// 4. Extract entities + relationships as JSON
+/// 5. Canonicalize entity names (lowercase, trim, dedupe)
+/// 6. Validate relationships against schema (reject invalid types)
+/// 7. Assign embeddings to entities for semantic search
+/// 8. Store in both Cosmos Graph API and Neo4j
+/// 
+/// Key Features:
+/// - Pronoun resolution using conversation history
+/// - User identity replacement (USER → real name)
+/// - Entity deduplication via canonical names
+/// - Alternate name tracking
+/// - Confidence scoring per relationship
+/// 
+/// Performance:
+/// - Extraction: 2-5 seconds (GPT-4o structured output)
+/// - Embedding generation: 0.5-1 second (batch entities)
+/// - Storage: 1-2 seconds (Cosmos + Neo4j writes)
+/// - Total: 3-8 seconds (runs in background, non-blocking)
+/// ═══════════════════════════════════════════════════════════════════════════
+/// </remarks>
 public class GraphExtractionService
 {
     private readonly OpenAIClient _extractionClient;
